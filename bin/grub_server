@@ -15,7 +15,7 @@ local_user="$GRUB_USER"
 branch="$GRUB_BRANCH"
 remote_tmpdir="$GRUB_REMOTE_TMPDIR"
 run_id="$GRUB_RUN_ID"
-env_file="$GRUB_ENV_FILE"
+extra_env="$GRUB_EXTRA_ENV"
 # Expand ~ in server_root (prologue passes the literal string, shell won't expand ~ in assignments)
 case "$server_root" in
   "~/"*) server_root="$HOME/${server_root#\~/}" ;;
@@ -159,13 +159,11 @@ mkfifo "$pipe_out" "$pipe_err"
 tee "${bld_out}" < "$pipe_out" &
 tee "${bld_err}" < "$pipe_err" >&2 &
 
-# Source extra-vars env file if provided, then delete it immediately
-if [ -n "$env_file" ] && [ -f "$env_file" ]; then
-  if [ "${zos}" = "True" ]; then
-    chtag -tc iso8859-1 "$env_file" 2>/dev/null || true
-  fi
-  . "$env_file"
-  rm -f "$env_file"
+# Apply extra-vars export statements if provided. They arrive in the ssh stdin
+# stream (never on disk), so there is nothing to tag or clean up.
+if [ -n "$extra_env" ]; then
+  eval "$extra_env"
+  unset extra_env GRUB_EXTRA_ENV
 fi
 
 # Run build command with output redirected to named pipes
