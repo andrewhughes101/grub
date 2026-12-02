@@ -175,6 +175,18 @@ push_to_remote()
   return $?
 }
 
+# Invalidate everything cached for a server: git_dir, remote user, and the multiplexed connection
+clear_server_cache()
+{
+  local cc_server=$1
+  local cc_socket="/tmp/grub_mux_$(whoami)_${cc_server}.sock"
+
+  git config --global --unset "grub.${cc_server}.gitdir" 2>/dev/null
+  git config --global --unset "grub.${cc_server}.user" 2>/dev/null
+  ssh -O exit -o "ControlPath=${cc_socket}" "${cc_server}" 2>/dev/null || true
+  rm -f "${cc_socket}" 2>/dev/null || true
+}
+
 # Cleanup function called on exit via trap
 cleanup()
 {
@@ -298,10 +310,7 @@ while [[ $# -gt 0 ]]; do
         echo "Error: --clear-cache requires a server name" >&2
         exit 4
       fi
-      git config --global --unset "grub.$2.gitdir" 2>/dev/null
-      _cc_user=$(whoami)
-      ssh -O exit -o "ControlPath=/tmp/grub_mux_${_cc_user}_$2.sock" "$2" 2>/dev/null || true
-      rm -f "/tmp/grub_mux_${_cc_user}_$2.sock" 2>/dev/null || true
+      clear_server_cache "$2"
       echo "Cache cleared for server: $2"
       exit 0
       ;;
@@ -455,6 +464,21 @@ fi
 if [ -n "$ssh_opts" ]; then
   export GIT_SSH_COMMAND="ssh ${ssh_opts}"
   vecho "GIT_SSH_COMMAND set: ${GIT_SSH_COMMAND}"
+fi
+
+# If the effective remote user changed since the last run, the cached git_dir and any
+# live multiplexed connection (authenticated as the old user) no longer apply: drop them now.
+# ssh -G resolves the final config locally (CLI/inventory/~/.ssh/config) without connecting.
+effective_user=$(ssh -G $ssh_opts "${server}" 2>/dev/null | awk '$1 == "user" { print $2; exit }')
+if [ -n "$effective_user" ]; then
+  cached_user=$(git config --global --get "grub.${server}.user" 2>/dev/null)
+  if [ "$cached_user" != "$effective_user" ]; then
+    if [ -n "$cached_user" ]; then
+      vecho "Remote user changed (${cached_user} -> ${effective_user}): invalidating cache for ${server}"
+      clear_server_cache "${server}"
+    fi
+    git config --global "grub.${server}.user" "$effective_user"
+  fi
 fi
 
 # If git_dir not specified, detect it now (needed for git push configuration)
