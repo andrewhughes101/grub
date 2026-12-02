@@ -274,9 +274,11 @@ BUILD_FLAGS: --release
 ```
 
 Variables are exported into the build command's environment only. They are:
-- **Not visible client-side** — processed locally and transferred as a temp file
-- **Not stored in the repo** — the file is deleted from the remote immediately after sourcing
+- **Not visible client-side** — processed locally and sent to the server over the SSH session's stdin (the same channel as the build command)
+- **Never written to disk** — no temp file is created on the client or the server, so secrets can't be left behind in `TMPDIR` and no z/OS file tagging or code page conversion is involved
 - **Not applied during patch** — only active when your build script runs
+
+> **Secrets:** put sensitive values in the `-e` file, not in inline `VAR=value` assignments. Inline assignments are part of the build command, which is echoed in the output (`Executing command '…'`), printed with `-v`, and visible in the remote process list. Also make sure your build script doesn't print its environment (`env`, `set -x`): build output is saved to log files and downloaded to the client.
 
 Keys must be valid shell identifiers (letters, digits, underscores; must not start with a digit). Flat key/value pairs are recommended; if nested mappings are provided, line-by-line parsing flattens child keys directly while parent mapping keys receive empty values.
 

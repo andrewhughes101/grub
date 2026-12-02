@@ -103,8 +103,8 @@ See `sample/inventory.yml` and `sample/host_vars/myzos.yml` for templates.
 
 - Parsed client-side using `grub_yaml_iter_flat`; keys validated as legal shell identifiers
 - Flat key/value pairs are recommended; nested mappings are parsed line-by-line (parent key receives `''`, indented child key is exported directly)
-- Transformed into a `export KEY='value'` shell file and transferred via `scp` to the remote tmpdir
-- Tagged with `chtag -tc iso8859-1` on z/OS and sourced by `grub_server` immediately before `bash -c "$build_command"`, then deleted from the remote
+- Transformed into `export KEY='value'` statements held in memory and sent in the ssh stdin prologue as `GRUB_EXTRA_ENV` (the same channel as `GRUB_BUILD_CMD`). Values may be secrets, so they are **never written to a file** on either side, and there is no `scp`/`chtag`/code page handling to get wrong on z/OS
+- `grub_server` `eval`s `GRUB_EXTRA_ENV` immediately before `bash -c "$build_command"`, then unsets it. It is an unexported shell variable, so git and the patch step never see it
 - Variables are scoped to the build command only — not visible client-side, not applied during patch
 - `sample/build_vars.yml` is a template
 

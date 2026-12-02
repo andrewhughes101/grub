@@ -198,11 +198,6 @@ cleanup()
     rm -f "$patch_file" 2>/dev/null || true
   fi
 
-  # Clean up local env file if it exists
-  if [ -n "$local_env_file" ] && [ -f "$local_env_file" ]; then
-    rm -f "$local_env_file" 2>/dev/null || true
-  fi
-
   # Clean up remote patch file if it exists
   if [ -n "$server" ] && [ -n "$remote_patch_file" ]; then
     ssh $ssh_opts "${server}" "rm -f ${remote_patch_file}" 2>/dev/null || true
@@ -791,27 +786,34 @@ seconds_transfer=$(date '+%s')
 
 vecho "Patch transfer complete:" $(date)
 
-# Process and transfer extra-vars file if specified
-remote_env_file=""
-local_env_file=""
+# Process extra-vars file if specified. The resulting export statements are held in
+# memory and sent to the server inside the ssh stdin prologue (below), never written
+# to disk on either side: extra vars may contain secrets, and going over the same
+# stdin channel as the build command avoids the z/OS file tagging and scp code page
+# conversion issues that a transferred file would have.
+extra_env=""
 if [ -n "$extra_vars_file" ]; then
   if [ ! -f "$extra_vars_file" ]; then
     echo "Error: --extra-vars file not found: $extra_vars_file" >&2
     exit 4
   fi
 
-  local_env_file="${client_tmpdir}/grub_${local_user}_${server}_${repo}.${run_id}.env"
-
   # Parse YAML into shell export statements, validating keys as legal identifiers
   parse_errors=0
+  entry_num=0
+  extra_names=""
   while IFS= read -r pair; do
     # pair is KEY='value' from grub_yaml_iter_flat
     key="${pair%%=*}"
+    entry_num=$((entry_num + 1))
     if ! echo "$key" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; then
-      echo "Error: --extra-vars: '$key' is not a valid shell identifier" >&2
+      # Report the entry number, not the key text: a mis-parsed continuation line of
+      # a multi-line value would otherwise print part of a secret.
+      echo "Error: --extra-vars: entry $entry_num (key/value line, ignoring blanks and comments) has an invalid shell identifier as key" >&2
       parse_errors=$((parse_errors + 1))
     else
-      echo "export $pair" >> "$local_env_file"
+      extra_env="${extra_env}export ${pair}"$'\n'
+      extra_names="${extra_names} ${key}"
     fi
   done < <(grub_yaml_iter_flat "$extra_vars_file")
 
@@ -820,19 +822,11 @@ if [ -n "$extra_vars_file" ]; then
     exit 4
   fi
 
-  if [ ! -s "$local_env_file" ]; then
+  if [ -z "$extra_env" ]; then
     vecho "Warning: --extra-vars file produced no variables, ignoring"
-    rm -f "$local_env_file"
-    local_env_file=""
   else
-    remote_env_file="${remote_tmpdir}/grub.${local_user}_${server}_${repo}.${run_id}.env"
-    vecho "Transferring extra-vars env file to server"
-    scp -C -q $ssh_opts "$local_env_file" "${server}:${remote_env_file}"
-    if [ $? -gt 0 ]; then
-      echo "Error: Failed to transfer extra-vars file to server" >&2
-      exit 4
-    fi
-    vecho "Extra-vars file transferred to ${server}:${remote_env_file}"
+    # Names only, and only keys that passed the identifier check above: never values.
+    vecho "Extra vars from ${extra_vars_file}:${extra_names} (sent over ssh stdin, not written to disk)"
   fi
 fi
 
@@ -850,6 +844,10 @@ remote_output_file="${client_tmpdir}/grub_${local_user}_${server}_${repo}.${run_
 # Each value is single-quote-escaped so the prologue is safe to inline into the
 # remote shell command string.
 _q() { printf '%s' "$1" | sed "s/'/'\\''/g; s/^/'/; s/$/'/" ; }
+# Multi-line variant for the extra-vars block (sed would quote each line separately)
+# Pattern/replacement are held in variables: backslash handling inside ${var//pat/rep}
+# differs between bash 3.2 (macOS) and 5.x.
+_qm() { _sq="'"; _rep="'\\''"; printf "'%s'" "${1//$_sq/$_rep}"; }
 prologue=$(printf '%s\n' \
   "GRUB_SERVER_ROOT=$(_q "${server_root}")" \
   "GRUB_REPO=$(_q "${repo}")" \
@@ -861,9 +859,12 @@ prologue=$(printf '%s\n' \
   "GRUB_BRANCH=$(_q "${active_branch}")" \
   "GRUB_REMOTE_TMPDIR=$(_q "${remote_tmpdir}")" \
   "GRUB_RUN_ID=$(_q "${run_id}")" \
-  "GRUB_ENV_FILE=$(_q "${remote_env_file}")" \
+  "GRUB_EXTRA_ENV=$(_qm "${extra_env}")" \
 )
-{ printf '%s\n' "$prologue"; cat "${SCRIPT_DIR}/grub_server"; } \
+# 'set +vx' must be the first line the remote sh reads: it switches off verbose/xtrace
+# (e.g. forced by the remote environment) before any prologue value, including extra
+# vars, could be echoed to stderr.
+{ printf '%s\n' 'set +vx' "$prologue"; cat "${SCRIPT_DIR}/grub_server"; } \
   | ssh $ssh_opts "${server}" /bin/sh \
   | tee "$remote_output_file"
 # Capture exit code of ssh command (middle of pipeline), not tee

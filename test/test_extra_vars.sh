@@ -129,4 +129,25 @@ assert_empty "parent key is empty string" "$parent_block"
 assert_eq "child key is set to value" "child_value" "$child_var"
 rm -f "$_tf" "$_env"
 
+# ---------------------------------------------------------------------------
+# Prologue transport: extra vars are sent in-memory via the ssh stdin prologue
+# (no file on disk). Mirrors _qm in grub_client and the eval in grub_server.
+# ---------------------------------------------------------------------------
+_qm() { _sq="'"; _rep="'\\''"; printf "'%s'" "${1//$_sq/$_rep}"; }
+
+describe "prologue: extra vars survive quoting through sh stdin and eval"
+_env=$(build_env_file "${FIXTURES}/extra_vars.yml")
+_block="$(cat "$_env")
+"
+rm -f "$_env"
+_script="$(mktemp)"
+{
+  printf 'GRUB_EXTRA_ENV=%s\n' "$(_qm "$_block")"
+  printf '%s\n' 'eval "$GRUB_EXTRA_ENV"' 'unset GRUB_EXTRA_ENV'
+  printf '%s\n' 'echo "$MY_API_KEY|$BUILD_FLAGS|$WITH_SINGLE_QUOTE|${GRUB_EXTRA_ENV-unset}"'
+} > "$_script"
+_out=$(sh < "$_script")
+assert_eq "values round-trip, prologue var removed" "s3cr3t|--release --verbose|it's a value|unset" "$_out"
+rm -f "$_script"
+
 print_summary
